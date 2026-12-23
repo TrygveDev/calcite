@@ -594,3 +594,17 @@ void calcite_deadline_disarm(uint64_t watch, uint64_t deadline) {
 #endif
     free(d);
 }
+
+#if defined(__linux__)
+#include <sys/resource.h>
+void calcite_s8_usage(uint64_t *out) {
+    struct rusage u;
+    getrusage(RUSAGE_THREAD, &u);
+    out[0] = (uint64_t)u.ru_minflt;
+    out[1] = (uint64_t)u.ru_majflt;
+    out[2] = (uint64_t)u.ru_nvcsw;
+    out[3] = (uint64_t)u.ru_nivcsw;
+}
+#else
+void calcite_s8_usage(uint64_t *out) { out[0] = out[1] = out[2] = out[3] = 0; }
+#endif

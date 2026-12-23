@@ -1108,6 +1108,7 @@ fn record_load(at: u64, status: i32) -> bool {
 
 // The monotonic clock `Instant.now` reads, in nanoseconds (calx_rt.h).
 extern "C" fn cx_clock_ns() -> u64
+extern "C" fn calcite_s8_usage(out: *u64)
 // The calling thread's CPU time, in nanoseconds, which `std.time.ThreadClock` reads (calx_rt.h,
 // CLX-687).
 extern "C" fn cx_clock_thread_cpu_ns() -> u64
@@ -2088,6 +2089,10 @@ impl Guard {
         let frame_fuel = frame_ms * FUEL_PER_MS
         let guest_cpu_start = if trace { unsafe { cx_clock_thread_cpu_ns() } } else { 0u64 }
         let guest_start = if trace { unsafe { cx_clock_ns() } } else { 0u64 }
+        var s8was: [u64; 4] = [0; 4]
+        let s8on = frame != none
+        if s8on { unsafe { calcite_s8_usage(s8was.as_mut_ptr()) } }
+        let s8from = if s8on { unsafe { cx_clock_ns() } } else { 0u64 }
         if use_connection_heap {
             let call = frame!
             let limit = if let h = self.heap { h.limit() } else { 0usize }
@@ -2149,6 +2154,7 @@ impl Guard {
                 none => stop = some(Stop.Stopped),
             }
         }
+        let s8to = if s8on { unsafe { cx_clock_ns() } } else { 0u64 }
         let fuel_stop = if let Stop.OutOfFuel(_) = stop.copy() { true } else { false }
         let guest_end = if trace or (interrupt != 0 and fuel_stop) { unsafe { cx_clock_ns() } } else { 0u64 }
         let guest_cpu_end = if trace { unsafe { cx_clock_thread_cpu_ns() } } else { 0u64 }
@@ -2196,6 +2202,13 @@ impl Guard {
         let wall = self.took(start)
         let ns = own_ns(wall, clock, nested)
         pop_context()
+        if s8on and wall > 3000000 {
+            var now: [u64; 4] = [0; 4]
+            unsafe { calcite_s8_usage(now.as_mut_ptr()) }
+            let cpu = unsafe { cx_clock_thread_cpu_ns() }.saturating_sub(start.cpu)
+            let call = frame!
+            eprintln("s8call {start.wall} {wall} cpu {cpu} before {s8from - start.wall} in {s8to - s8from} target {call.target} kind {call.kind} len {call.len} out {effects.actions.frame_ops.len()} faults {now[0] - s8was[0]} {now[1] - s8was[1]} waits {now[2] - s8was[2]} {now[3] - s8was[3]} con {call.connection & 0xffff}")
+        }
         // A service or layer that ran out of what its caller had left, not its own fuel, isn't
         // at fault (CAL-1760, CAL-1800).
         if capped and stopped_at == -1 and fuel_stop and not late_fuel and not replay_late_fuel {
