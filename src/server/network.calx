@@ -87591,11 +87591,24 @@ impl Network {
         if skip {
             return
         }
-        var con = self.take_conn(slot) else return
-        if not con.closing {
-            self.send_bytes(mut con, packet.copy(), replay_check: fan.replay_check)
+        self.send_bytes_boxed(slot, packet.copy(), fan.replay_check)
+    }
+
+    // `send_bytes` to connection `slot`, for a packet that needs both it and the rest of the
+    // network. Only its box is taken out meanwhile: `take_conn` and `put_conn` move the `Connection`
+    // itself, some 15 KB, several times for each packet, and a client with a translator is sent all
+    // of them this way.
+    fn send_bytes_boxed(mut self, slot: usize, packet: own List<u8>, replay_check: bool) {
+        var held = self.connections[slot].take() else return
+        if let con = mut held.value {
+            self.drain_fast_send(mut con)
+            self.clear_player_hot(slot)
+            if not con.closing {
+                self.send_bytes(mut con, packet, replay_check: replay_check)
+            }
+            self.sync_fast_send(slot, con)
         }
-        self.put_conn(slot, con)
+        self.connections[slot] = some(held)
     }
 
     // Sends `packet` to connection `slot` by mutating `self.connections[slot]` in place on the
@@ -87626,11 +87639,7 @@ impl Network {
         // A client with IDs of its own is sent the packet translated, still in its slot (CAL-2148).
         let translated = if is_mapped and not needs_slow { self.translated_in_slot(slot, packet) } else { none }
         if needs_slow or (is_mapped and translated == none) {
-            var con = self.take_conn(slot) else return
-            if not con.closing {
-                self.send_bytes(mut con, packet)
-            }
-            self.put_conn(slot, con)
+            self.send_bytes_boxed(slot, packet, true)
             return
         }
         let rig_gate = self.world.settings.rig_gate
