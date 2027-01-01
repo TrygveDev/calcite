@@ -839,6 +839,20 @@ impl Menu {
         return true
     }
 
+    /// Whether the client was sent the whole menu and has `stack` in slot `n` of it, as the server
+    /// last sent it.
+    pub fn was_sent(self, n: usize, stack: Tag?) -> bool {
+        if not self.synced or n >= self.remote.len() { return false }
+        return match self.remote[n] {
+            Remote.Sent(s) => same_stack(s, stack),
+            Remote.Heard => n < self.last.len() and same_stack(self.last[n], stack),
+            _ => false,
+        }
+    }
+
+    /// Whether the client was sent the whole menu.
+    pub fn is_synced(self) -> bool { return self.synced }
+
     /// `setRemoteSlot`: the client has `stack` in slot `n`, as the server sent it or put it.
     pub fn set_remote(mut self, n: usize, stack: Tag?) {
         self.invalidate_slot_sync(n)
@@ -852,7 +866,7 @@ impl Menu {
     /// The client may have made something of its own of slot `n`, as an anvil's or a grindstone's
     /// does whenever its inputs change, so it's sent next whatever it holds.
     pub fn forget_remote(mut self, n: usize) {
-        self.all_empty_clean = false
+        self.invalidate_slot_sync(n)
         self.fill_remote()
         if n < self.size { self.remote[n] = Remote.Unknown }
     }

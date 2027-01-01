@@ -65,6 +65,7 @@ Anything else that differs from vanilla is a bug. Please [report it](https://git
 | [`split-hot-regions.md`](split-hot-regions.md) | feature | With `parallel-regions`, a crowded region's random ticks and precipitation run by cell while its dimension has players in others too |
 | [`split-natural-spawning.md`](split-natural-spawning.md) | feature | With `parallel-regions` and players in two or more regions, each region spawns mobs over its own chunks, with its own random streams |
 | [`split-random-ticks.md`](split-random-ticks.md) | feature | With `parallel-regions` and players in two or more regions, random ticks and precipitation run on each region's worker, on streams of each chunk's own |
+| [`stacks-shown.md`](stacks-shown.md) | bug | A player is shown how many items they have after picking something up as they close a container, or placing a block the server refuses |
 | [`text-filter-pending-cap.md`](text-filter-pending-cap.md) | exploit | Per-player pending text-filter requests are capped at 256 and overflow messages are marked fully filtered |
 | [`text-filtering-player-safety.md`](text-filtering-player-safety.md) | platform | Microsoft Player Safety text filter (`text-filtering-version=1`) is not ported, and HTTPS handshake shares the connect timeout |
 | [`tnt-max-tick-time.md`](tnt-max-tick-time.md) | feature | With `tnt-max-tick-time`, TNT waits for the next tick once a tick has taken that long. Off by default |

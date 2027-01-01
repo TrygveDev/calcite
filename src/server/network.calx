@@ -1456,6 +1456,8 @@ struct OpenContainer {
     // used by this queued burst. Cleared when its connection drains.
     reserved_shift: (i32, i32, u64)? = none
     menu: Menu
+    // The player's own slots it was sent in the last `LATE_SLOT_TICKS`, each with the tick.
+    late: List<(usize, i64)> = []
     // Virtual buttons are display data. Regional callbacks share this immutable
     // snapshot until an edit replaces it. They never enter the physical slots.
     virtual_slots: Shared<List<Tag?>>? = none
@@ -1502,6 +1504,25 @@ impl OpenContainer {
     // Whether it's a plugin's virtual menu that players move items in.
     fn moves_items(self) -> bool {
         return if let view = self.tracked { view.interactive() } else { false }
+    }
+}
+
+impl OpenContainer {
+    // The client was sent slot `n` now. One of the player's own is kept for `late_slots`.
+    fn sent_late(mut self, n: usize, now: i64) {
+        let first = self.opening.slots()
+        if self.virtual_slots != none or n < first or n >= first + 36 { return }
+        self.late.retain(|s| s.0 != n and now - s.1 < LATE_SLOT_TICKS)
+        self.late.push((n, now))
+    }
+
+    // The slots of the inventory menu that the client may have been sent too late to take, where its
+    // player closes this one now.
+    fn late_slots(self, now: i64) -> List<usize> {
+        let first = self.opening.slots()
+        var out = List<usize>()
+        for (n, at) in self.late { if now - at < LATE_SLOT_TICKS { out.push(9 + n - first) } }
+        return out
     }
 }
 
@@ -14682,6 +14703,11 @@ pub const AUTOSAVE_TICKS: i32 = 6000
 const JOURNAL_PROGRESS_TICKS: i32 = 600
 // How many ticks are between two slots sent again for a shortened stack that wasn't made whole.
 const REFUSED_TICKS: i64 = 10
+
+// How many ticks before a player closes a container its slots may have been sent in and still not
+// have come by then, a second. The latency isn't asked: it starts at 0, and is a quarter of what it
+// should be after the first keep-alive.
+const LATE_SLOT_TICKS: i64 = 20
 
 // How long the rescue journal copies changed chunks in one tick (CAL-1761, D2604): 2 ms in the tick
 // a batch is due, 2 ms more in each tick it's overdue, and never more than 10 ms, a fifth of a
@@ -60298,6 +60324,28 @@ impl Network {
         }
     }
 
+    // `handleContainerClose`. The client has closed its window before the server hears of it, and
+    // drops what it's sent for that window from then on. So the player's own slots it was sent of it
+    // just before go out once more, as the inventory menu's, which it always takes. Vanilla leaves the
+    // client with what it had, until the slot next changes (`rig/differences/stacks-shown.md`).
+    fn closed_by_client(mut self, con: mut Connection) {
+        let late = if let open = con.player.container { open.late_slots(i64(self.ticks)) } else { [] }
+        self.close_menu(mut con)
+        for n in late { con.player.menu.forget_remote(n) }
+    }
+
+    // The client has taken one off the stack in the hand `hand` as it put the block down itself, which
+    // the server didn't. It's sent the blocks as they are, and in vanilla not the stack, so the slot
+    // goes out with the next ones. In creative mode nothing comes off the stack
+    // (`rig/differences/stacks-shown.md`).
+    fn block_refused(mut self, con: mut Connection, hand: i32) {
+        if con.player.abilities.instabuild or not self.place_ready() { return }
+        let id = self.item_number(stack_item(held_in(con, hand)))
+        let p = self.placing.copy() else return
+        if p.block_of(id) == none { return }
+        con.player.menu.forget_remote(if hand == 1 { 45 } else { 36 + usize.wrap(con.player.selected) })
+    }
+
     // The inventory menu's `removed`, which puts what the cursor carries and the crafting grid
     // back in the inventory (D374).
     fn close_inventory(mut self, con: mut Connection) {
@@ -62633,6 +62681,12 @@ impl Network {
         if not stale or open.virtual_slots == none or not open.menu.same_display(slots) {
             open.state = next_container_state(open.state, open.virtual_slots != none, mut con.virtual_state)
         }
+        // Not as it opens, when the client gets it along with the window itself.
+        if open.menu.is_synced() {
+            for n in open.opening.slots()..open.menu.slots() {
+                if not open.menu.was_sent(n, stack_in(slots, n)) { open.sent_late(n, i64(self.ticks)) }
+            }
+        }
         open.menu.sent_all(slots)
         var items = List<SentStack>()
         let over = open.over_cost()
@@ -62766,6 +62820,7 @@ impl Network {
             let send = o.menu.sync_slot(n, current, taken)
             self.items = some(taken)
             if send {
+                o.sent_late(n, i64(self.ticks))
                 o.state = next_container_state(o.state, o.virtual_slots != none, mut con.virtual_state)
                 if n < 2 or (n == 2 and o.opening.kind == SMITHING_MENU) { o.resend_settled() }
             }
@@ -117235,6 +117290,7 @@ impl Network {
         }
         let (x, y, z) = (u.pos.x, u.pos.y, u.pos.z)
         if not in_reach(con.player.attributes, con.player.entity_data.number(POSE_ID), con.player.scale, con.player.x, con.player.y, con.player.z, x, y, z) {
+            self.block_refused(mut con, hand)
             return true
         }
         let at_x = f64(x) + f64(u.cursor_x)
@@ -117254,6 +117310,7 @@ impl Network {
         // packet sent them (D2490).
         let here = con.player.dim
         if self.hidden_from(con, here, x, y, z) != none {
+            self.block_refused(mut con, hand)
             self.resync_use_on(mut con, here, face, x, y, z)
             return true
         }
@@ -117273,6 +117330,7 @@ impl Network {
         if self.spawn_protected(con, d, x, z) {
             let text = Component.translatable("build.spawn_protection", [Component.literal("{x}, {y}, {z}")]).colored("red")
             self.send(mut con, ClientboundSystemChat { content: text, overlay: true }, State.Play)
+            self.block_refused(mut con, hand)
         } else if not con.player.awaiting and self.world.dims[d].border.within(f64(x), f64(z)) {
             if not owns_hand(con, hand) {
                 self.send_inventory(mut con)
@@ -117347,6 +117405,8 @@ impl Network {
             // A client may already have spent a stack on a block the server skipped.
             if not parts.item or (not parts.block and not consumed) {
                 self.restore_click_hand(mut con, hand)
+            } else if not consumed {
+                self.block_refused(mut con, hand)
             }
             let attempt = parts.item and self.placement_attempt(con, hand)
             if face == UP and not consumed and y >= max_y and attempt {
@@ -117365,6 +117425,7 @@ impl Network {
             }
         } else {
             self.build_limit(mut con, true, max_y)
+            self.block_refused(mut con, hand)
         }
         self.resync_use_on(mut con, d, face, x, y, z)
         return true
@@ -128460,7 +128521,7 @@ impl Network {
                 if let open = con.player.container {
                     if open.virtual_slots != none and c.container_id != open.id { return true }
                 }
-                self.close_menu(mut con)
+                self.closed_by_client(mut con)
                 return true
             },
             PlayIn.ContainerButtonClick(b) => {

@@ -1,0 +1,167 @@
+/// The player's own slots sent again where their client can't have what the server takes it to have:
+/// those it was sent for a container's window just before the player closed it, which it drops, and
+/// the hand's after a block the server refused, which it has taken one off. And nothing more for a
+/// player who does neither.
+module test.slots_again
+
+import protocol.ids.{packet_names}
+import protocol.state.{Bound, State}
+import protocol.wire.{Reader, Writer}
+import std.crypto.{RsaKey}
+import test.support.hostile.{Rig, answer, click_slot, load_vanilla_data, named, one_player, stopped}
+import world.pos.{BlockPos}
+
+/// A slot as the client was sent it: its window, the slot, and how many of an item it has.
+type Slot = (i32, i32, i32)
+
+// What A was sent since the last time it was asked.
+fn slots(rig: mut Rig) -> List<Slot> {
+    let names = packet_names(State.Play, Bound.Clientbound)
+    var out = List<Slot>()
+    let sent = rig.clients[0].play_bytes.take() ?? List<(i32, List<u8>)>()
+    for (id, body) in sent {
+        if names[usize.wrap(id)] != "container_set_slot" { continue }
+        var r = Reader.new(body.copy())
+        let window = r.varint()!
+        _ = r.varint()!
+        let slot = i32(r.i16()!)
+        out.push((window, slot, r.varint()!))
+    }
+    rig.clients[0].play_bytes = some([])
+    return out
+}
+
+fn close(rig: mut Rig) {
+    var w = Writer.new()
+    w.varint(rig.clients[0].container)
+    rig.send(0, named(String("container_close"), w))
+    rig.tick_n(3)
+}
+
+fn use_on(rig: mut Rig, at: (i32, i32, i32), sequence: i32, hand: i32 = 0) {
+    var w = Writer.new()
+    w.varint(hand)
+    w.i64(BlockPos { x: at.0, y: at.1, z: at.2 }.pack())
+    w.varint(1)
+    w.f32(0.5f32)
+    w.f32(1.0f32)
+    w.f32(0.5f32)
+    w.bool(false)
+    w.bool(false)
+    w.varint(sequence)
+    rig.send(0, named(String("use_item_on"), w))
+    rig.tick_n(3)
+}
+
+const CHEST: (i32, i32, i32) = (8, -60, 10)
+const STONE: (i32, i32, i32) = (7, -60, 10)
+// The first hotbar slot in a chest's window and in the inventory menu, and the off hand's.
+const IN_CHEST: i32 = 54
+const IN_MENU: i32 = 36
+const OFF_HAND: i32 = 45
+
+fn open(rig: mut Rig, sequence: i32) -> i32 {
+    use_on(mut rig, CHEST, sequence)
+    _ = slots(mut rig)
+    return rig.clients[0].container
+}
+
+fn closes(rig: mut Rig) {
+    // What came right before they close it goes out again, once.
+    var window = open(mut rig, 1)
+    rig.console(String("item replace entity A hotbar.0 with minecraft:stone 3"))
+    rig.tick_n(2)
+    assert(slots(mut rig) == [(window, IN_CHEST, 3)], "the open chest's window wasn't sent the slot")
+    close(mut rig)
+    assert(slots(mut rig) == [(0, IN_MENU, 3)], "the slot wasn't sent again as the chest closed")
+    rig.tick_n(3)
+    assert(slots(mut rig).is_empty(), "and again after that")
+
+    // Nothing where nothing came, or only long before.
+    _ = open(mut rig, 2)
+    close(mut rig)
+    assert(slots(mut rig).is_empty(), "a slot sent where nothing had changed")
+    _ = open(mut rig, 3)
+    rig.console(String("item replace entity A hotbar.0 with minecraft:stone 4"))
+    rig.tick_n(30)
+    _ = slots(mut rig)
+    close(mut rig)
+    assert(slots(mut rig).is_empty(), "a slot sent again that the client has had for long")
+
+    // All of the menu sent again in the same way, as for a click made before the client had the slot.
+    window = open(mut rig, 4)
+    let state = rig.clients[0].state_id
+    rig.console(String("item replace entity A hotbar.0 with minecraft:stone 5"))
+    rig.send(0, click_slot(window, state, 0i16, 0i8, 0))
+    rig.tick_n(2)
+    _ = slots(mut rig)
+    close(mut rig)
+    assert(slots(mut rig) == [(0, IN_MENU, 5)], "the slot wasn't sent again after the whole menu was")
+
+    // The client hears of a close by the server after the slots, so it has taken them.
+    _ = open(mut rig, 5)
+    rig.console(String("item replace entity A hotbar.0 with minecraft:stone 6"))
+    rig.console(String("setblock 8 -60 10 minecraft:air"))
+    rig.tick_n(3)
+    for s in slots(mut rig) { assert(s.0 != 0, "a slot sent again where the server closed the chest: {s}") }
+    rig.console(String("setblock 8 -60 10 minecraft:chest"))
+}
+
+fn places(rig: mut Rig) {
+    rig.console(String("item replace entity A hotbar.0 with minecraft:stone 62"))
+    rig.console(String("item replace entity A weapon.offhand with minecraft:dirt 9"))
+    rig.console(String("summon minecraft:cow 7.5 -59 10.5 \{NoAI:1b,NoGravity:1b\}"))
+    rig.tick_n(3)
+    _ = slots(mut rig)
+    // A cow in the way, for each hand.
+    use_on(mut rig, STONE, 10)
+    assert(slots(mut rig) == [(0, IN_MENU, 62)], "the hand wasn't sent after a refused block")
+    use_on(mut rig, STONE, 11, hand: 1)
+    assert(slots(mut rig) == [(0, OFF_HAND, 9)], "the off hand wasn't sent after a refused block")
+    // Before they have said that they're where the server took them.
+    rig.console(String("tp A 8.5 -60 8.4"))
+    rig.tick_n(2)
+    _ = slots(mut rig)
+    use_on(mut rig, (9, -61, 10), 12)
+    assert(slots(mut rig) == [(0, IN_MENU, 62)], "the hand wasn't sent after a block put down before a teleport was known")
+    rig.accept_pending(0)
+    rig.tick_n(2)
+    _ = slots(mut rig)
+
+    // One that's put down takes one off and is sent once, as ever.
+    use_on(mut rig, (9, -61, 10), 13)
+    assert(slots(mut rig) == [(0, IN_MENU, 61)], "a block put down")
+    assert(answer(mut rig, String("execute if block 9 -60 10 minecraft:stone")).contains("passed"), "the block isn't there")
+    // No block, and a block in the hand that opens a chest.
+    rig.console(String("item replace entity A hotbar.0 with minecraft:stick 2"))
+    rig.tick_n(2)
+    _ = slots(mut rig)
+    use_on(mut rig, STONE, 14)
+    assert(slots(mut rig).is_empty(), "a stick sent after a click")
+    rig.console(String("item replace entity A hotbar.0 with minecraft:stone 7"))
+    rig.tick_n(2)
+    _ = slots(mut rig)
+    use_on(mut rig, CHEST, 15)
+    close(mut rig)
+    assert(slots(mut rig).is_empty(), "a block sent after it opened a chest")
+    // Nothing comes off the stack in creative mode.
+    rig.console(String("gamemode creative A"))
+    rig.tick_n(2)
+    _ = slots(mut rig)
+    use_on(mut rig, STONE, 16)
+    assert(slots(mut rig).is_empty(), "the hand sent in creative mode")
+}
+
+pub fn main() {
+    let (made, _) = one_player(load_vanilla_data(), RsaKey.generate(1024), String("slots-again"), String("A"), true)
+    var rig = made
+    for command in ["gamemode survival A", "setblock 7 -60 10 minecraft:stone", "setblock 8 -60 10 minecraft:chest", "clear A", "tp A 8.5 -60 8.5"] { rig.console(String(command)) }
+    rig.tick_n(4)
+    rig.accept_pending(0)
+    rig.tick_n(2)
+    rig.clients[0].play_bytes = some([])
+    closes(mut rig)
+    places(mut rig)
+    stopped(mut rig)
+    println("ok")
+}
