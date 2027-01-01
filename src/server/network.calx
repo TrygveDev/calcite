@@ -99304,13 +99304,11 @@ impl Network {
         // A client with IDs of its own is sent the packet translated, still in its slot (CAL-2148).
         let translated = if is_mapped and not needs_slow { self.translated_in_slot(slot, packet) } else { none }
         if needs_slow or (is_mapped and translated == none) {
-            var held = self.take_tracking_viewer(slot) else return
-            if let con = mut held.value {
-                if not con.closing {
-                    self.send_bytes(mut con, packet)
-                }
+            var con = self.take_conn(slot) else return
+            if not con.closing {
+                self.send_bytes(mut con, packet)
             }
-            self.put_tracking_viewer(slot, held)
+            self.put_conn(slot, con)
             return
         }
         let rig_gate = self.world.settings.rig_gate
